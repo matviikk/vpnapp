@@ -2,12 +2,29 @@
 
 Kill switch для отдельных приложений на macOS. Выбранные приложения выходят в интернет только через VPN. Если VPN отключился, интернета у них нет. Все остальные программы работают как обычно.
 
+- [Для чего](#для-чего)
 - [Установка](#установка)
 - [Как пользоваться](#как-пользоваться)
 - [Что не защищено](#что-не-защищено)
 - [Обновить и удалить](#обновить-и-удалить)
 - [Если что-то не так](#если-что-то-не-так)
 - [Для LLM-агентов](#для-llm-агентов)
+
+## Для чего
+
+Отлично подходит для приложений нейросетей: Claude, ChatGPT, Antigravity и других. Если им нужен VPN, vpnapp не даст их трафику уйти напрямую с твоим настоящим адресом, когда VPN отвалился. Остальной мак при этом работает как обычно.
+
+<table>
+  <tr>
+    <td align="center" width="120"><img src="assets/claude.svg" width="48" height="48" alt="Claude"><br>Claude</td>
+    <td align="center" width="120"><img src="assets/openai.svg" width="48" height="48" alt="ChatGPT"><br>ChatGPT</td>
+    <td align="center" width="120"><b>Antigravity</b></td>
+    <td align="center" width="120"><img src="assets/googlegemini.svg" width="48" height="48" alt="Gemini"><br>Gemini</td>
+    <td align="center" width="120"><img src="assets/perplexity.svg" width="48" height="48" alt="Perplexity"><br>Perplexity</td>
+  </tr>
+</table>
+
+Программа не подстраивается под конкретные приложения: защитить можно любое, которое видит система как отдельное приложение. Проверено на практике только с Claude.
 
 ## Что нужно
 

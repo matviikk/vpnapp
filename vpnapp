@@ -1,0 +1,286 @@
+#!/bin/zsh -f
+# Kill switch для выбранных приложений: ярлык «<Имя> VPN» запускает приложение в группе happonly,
+# а файрвол пускает эту группу в сеть только через туннель.
+emulate -L zsh
+
+SELF=${0:A}
+
+LAUNCH=${VPNAPP_LAUNCH:-"/Library/Application Support/vpnapp/launch"}
+SHORTCUTS=${VPNAPP_SHORTCUTS:-"$HOME/Applications"}
+LOG="$HOME/Library/Logs/vpnapp-test.log"
+WATCHLOG="$HOME/Library/Logs/vpnapp-watch.log"
+STATE=/var/run/vpnapp-pf.state   # код последней проверки демона (happonly-pf)
+AGENT=local.vpnapp.watch
+PREFIX=local.vpnapp.
+URL=https://www.cloudflare.com/cdn-cgi/trace
+
+die() { print -u2 -- "$1"; exit 1 }
+info() { /usr/bin/plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null }
+exe_of() { print -r -- "$1/Contents/MacOS/$(info "$1" CFBundleExecutable)" }
+# 192.0.2.1 проверяет только сам файрвол, настоящих запросов мимо VPN не делает.
+probe() { "$LAUNCH" --probe 2>/dev/null }
+
+find_app() {
+  local p
+  for p in "$1" "/Applications/${1%.app}.app" "$HOME/Applications/${1%.app}.app" "/System/Applications/${1%.app}.app" "/System/Applications/Utilities/${1%.app}.app"; do
+    [[ $p == *.app && -f $p/Contents/Info.plist ]] && { print -r -- "${p:A}"; return 0 }
+  done
+  return 1
+}
+
+shortcut_of() { print -r -- "$SHORTCUTS/${${1:t}%.app} VPN.app" }
+is_ours() { [[ $(info "$1" CFBundleIdentifier) == ${PREFIX}* ]] }
+
+our_gid() { /usr/bin/stat -f %g "$LAUNCH" }
+
+# «pid группа» всех запущенных копий приложения с идентификатором $1. Спрашиваем систему, а не ищем
+# по пути к файлу: приложение может запускать себя из другого места на диске.
+instances() {
+  local pid
+  for pid in $(/usr/bin/lsappinfo list 2>/dev/null | /usr/bin/awk -v id="bundleid=\"${1:l}\"" \
+      'tolower($1) == id {f=1; next} $1 ~ /^bundleID=/ {f=0} f && $1 == "pid" {print $3; f=0}'); do
+    /bin/ps -o pid=,gid= -p $pid 2>/dev/null
+  done
+}
+
+# Что с приложением $1: closed, safe (все копии в группе) или unsafe (есть копия вне группы).
+state_of() {
+  local pid gid mine=$(our_gid) st=closed
+  instances "$(info "$1" CFBundleIdentifier)" | while read -r pid gid; do
+    [[ $gid == $mine ]] || { print unsafe; return }
+    st=safe
+  done
+  print $st
+}
+
+warn_gaps() {
+  local app=$1 x ent names=()
+  if /usr/bin/otool -L "$(exe_of "$app")" 2>/dev/null | /usr/bin/grep -q WebKit.framework; then
+    print "⚠️  Внутри есть движок Safari: веб-страницы, открытые в самом приложении, идут мимо защиты."
+  fi
+  for x in "$app"/Contents/**/*.xpc(N/); do
+    ent=$(/usr/bin/codesign -d --entitlements - --xml "$x" 2>/dev/null)
+    # В песочнице без network.client служба в сеть не ходит, без песочницы ей это можно всегда.
+    [[ $ent != *security.app-sandbox* || $ent == *security.network.client* ]] && names+=(${${x:t}%.xpc})
+  done
+  (( $#names )) && print "⚠️  Отдельные службы с доступом в сеть, защита на них не действует: ${(j:, :)${(u)names}}"
+  return 0
+}
+
+make_icon() {
+  local app=$1 out=$2 icon=$(info "$1" CFBundleIconFile)
+  [[ -n $icon && -f "$app/Contents/Resources/${icon%.icns}.icns" ]] && { /bin/cp "$app/Contents/Resources/${icon%.icns}.icns" "$out"; return }
+  /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) {
+    const i = $.NSWorkspace.sharedWorkspace.iconForFile(a[0]); i.setSize($.NSMakeSize(512, 512));
+    i.TIFFRepresentation.writeToFileAtomically(a[1], true) }' "$app" "$out.tiff" >/dev/null &&
+  /usr/bin/sips -z 512 512 -s format icns "$out.tiff" --out "$out" >/dev/null 2>&1
+  /bin/rm -f "$out.tiff"
+}
+
+cmd_add() {
+  [[ -n $1 ]] || die "Как: vpnapp add Discord"
+  local app sc id tmp
+  app=$(find_app "$1") || die "Не нашёл приложение «$1». Можно указать полный путь к .app."
+  is_ours "$app" && die "Это уже ярлык vpnapp."
+  id=$(info "$app" CFBundleIdentifier)
+  [[ $id == com.apple.Safari* ]] && die "Safari так не закрыть: его соединения открывает сама система."
+  [[ $app == /System/* ]] && die "Это системное приложение: macOS не даёт запускать его с ярлыка."
+  [[ -x $(exe_of "$app") ]] || die "В «${app:t}» не нашёл исполняемый файл."
+  sc=$(shortcut_of "$app")
+  [[ -e $sc ]] && ! is_ours "$sc" && die "«$sc» уже существует, и это не мой ярлык. Не трогаю."
+
+  tmp=$(/usr/bin/mktemp -d) || exit 1
+  /bin/mkdir -p "$tmp/s.app/Contents/MacOS" "$tmp/s.app/Contents/Resources" "$SHORTCUTS"
+  print -r -- '#!/bin/sh
+exec /usr/bin/env -u __CFBundleIdentifier '"${(qq)SELF}"' open '"${(qq)app}" > "$tmp/s.app/Contents/MacOS/run"
+  /bin/chmod 755 "$tmp/s.app/Contents/MacOS/run"
+  local pl="$tmp/s.app/Contents/Info.plist"
+  /usr/bin/plutil -create xml1 "$pl"
+  /usr/bin/plutil -insert CFBundleIdentifier -string "$PREFIX$id" "$pl"
+  /usr/bin/plutil -insert CFBundleName -string "${${app:t}%.app} VPN" "$pl"
+  /usr/bin/plutil -insert CFBundleExecutable -string run "$pl"
+  /usr/bin/plutil -insert CFBundlePackageType -string APPL "$pl"
+  /usr/bin/plutil -insert CFBundleIconFile -string icon "$pl"
+  /usr/bin/plutil -insert LSUIElement -bool true "$pl"
+  /usr/bin/plutil -insert VPNAppTarget -string "$app" "$pl"
+  make_icon "$app" "$tmp/s.app/Contents/Resources/icon.icns" || print "Иконку взять не вышло, ярлык будет без неё."
+  [[ -e $sc ]] && /bin/rm -rf "$sc"
+  /bin/mv "$tmp/s.app" "$sc" && /bin/rmdir "$tmp"
+  print "✅ Готово: $sc"
+  warn_gaps "$app"
+  [[ $(state_of "$app") == unsafe ]] && print "Сейчас приложение открыто без защиты: закрой его (Cmd+Q) и открой с новой иконки. Иначе в течение минуты его закроет сторож."
+  return 0
+}
+
+cmd_remove() {
+  [[ -n $1 ]] || die "Как: vpnapp remove Discord"
+  local sc="$SHORTCUTS/${${${1:t}%.app}% VPN} VPN.app"
+  [[ -d $sc ]] || die "Ярлыка «${sc:t}» нет."
+  is_ours "$sc" || die "«$sc» — не мой ярлык, не трогаю."
+  /bin/rm -rf "$sc"
+  print "Убрал ярлык. Само приложение на месте; если оно открыто, защита снимется после перезапуска."
+}
+
+cmd_list() {
+  local sc app found=0
+  for sc in "$SHORTCUTS"/*\ VPN.app(N/); do
+    is_ours "$sc" || continue
+    found=1; app=$(info "$sc" VPNAppTarget)
+    case $(state_of "$app") in
+      closed) print "${${app:t}%.app}: закрыто" ;;
+      safe) print "${${app:t}%.app}: открыто под защитой" ;;
+      *) print "${${app:t}%.app}: ⚠️ открыто БЕЗ защиты, сторож его закроет; открой с иконки VPN" ;;
+    esac
+  done
+  (( found )) || print "Список пуст. Добавить: vpnapp add Discord"
+}
+
+alert() { /usr/bin/osascript -e 'on run a' -e 'display alert (item 1 of a) message (item 2 of a) as critical' -e 'end run' "$1" "$2" >/dev/null }
+
+cmd_open() {
+  local app=$1 name=${${1:t}%.app} rc
+  [[ -d $app ]] || { alert "$name не найден" "Приложение удалено или переехало: $app"; exit 1 }
+  case $(state_of "$app") in
+    safe) exec /usr/bin/open -a "$app" ;;
+    unsafe) alert "$name уже открыт без защиты" "Закрой его (Cmd+Q) и открой снова с этой иконки."; exit 1 ;;
+  esac
+  "$LAUNCH" --open "$(exe_of "$app")" >/dev/null 2>&1; rc=$?
+  case $rc in
+    0) return ;;
+    1) alert "$name не запущен" "Блокировка в файрволе сейчас не работает. Подожди минуту и попробуй снова; если не помогло — vpnapp status." ;;
+    2) alert "$name не запущен" "Нет сети, проверить блокировку нечем. Подключись к сети и открой снова." ;;
+    3) alert "$name не запущен" "В этой сети блокировку не проверить: отказ получают все программы подряд (портал входа в сеть или другой файрвол)." ;;
+    *) alert "$name не запущен" "Запуск не удался, код $rc." ;;
+  esac
+  exit 1
+}
+
+cmd_status() {
+  [[ -x $LAUNCH ]] || die "Файрвол не установлен."
+  local rc age from=""
+  if (( EGID == $(our_gid) )); then
+    # Команда запущена из защищённого приложения: мы сами в группе, и сравнить её с обычной
+    # программой отсюда нельзя. Берём итог демона: он проверяет снаружи раз в минуту.
+    from="Команда запущена из защищённого приложения"
+    [[ -r $STATE ]] || { print "❔ $from, а демон ещё ничего не проверял. Запусти из обычного Терминала."; return 1 }
+    age=$(( $(/bin/date +%s) - $(/usr/bin/stat -f %m $STATE) ))
+    (( age > 180 )) && { print "❔ $from, а демон не проверял уже $(( age / 60 )) мин. Запусти из обычного Терминала."; return 1 }
+    rc=$(<$STATE); from=" $from, это проверка демона $age с назад."
+  else
+    probe; rc=$?
+  fi
+  case $rc in
+    0) print "✅ Блокировка работает: группа не выходит в сеть мимо туннеля.$from" ;;
+    1) print "❌ Блокировка НЕ работает.$from"; return 1 ;;
+    3) print "❔ В этой сети блокировку не проверить: отказ получают все программы подряд.$from" ;;
+    *) print "Нет активной сети, проверить нечем.$from" ;;
+  esac
+  if [[ $(/bin/launchctl print gui/$UID/$AGENT 2>/dev/null) == *"state = running"* ]]; then
+    print "✅ Сторож работает: приложение из списка, открытое мимо ярлыка, он закроет."
+  else
+    print "❌ Сторож не запущен: приложение может молча остаться без защиты. Переустанови: sudo ./install.sh"; return 1
+  fi
+}
+
+note() { print -r -- "$(/bin/date '+%F %T') $1" >> "$WATCHLOG" }
+
+typeset -A dialog signaled   # открытые окна предупреждений; процессы, которым уже послан сигнал
+integer pf_bad=0
+
+# Предупреждение в фоне. Пока прежнее окно с тем же ключом открыто, новое не показываем.
+alert_bg() {
+  [[ -n $dialog[$1] ]] && /bin/kill -0 $dialog[$1] 2>/dev/null && return
+  alert "$2" "$3" &!
+  local shown=$!   # через переменную: «dialog[$1]=$!» zsh записывает буквально
+  dialog[$1]=$shown
+}
+
+# Один обход: закрывает копии приложений из списка, запущенные не в группе
+# (мимо ярлыка или самоперезапуском), и сообщает, если демон увидел, что блокировка не действует.
+watch_pass() {
+  [[ -x $LAUNCH ]] || return 0
+  local sc id name pid gid mine=$(our_gid) any=0
+  for pid in ${(k)signaled}; do /bin/kill -0 $pid 2>/dev/null || unset "signaled[$pid]"; done
+  for sc in "$SHORTCUTS"/*\ VPN.app(N/); do
+    is_ours "$sc" || continue
+    any=1; id=${$(info "$sc" CFBundleIdentifier)#$PREFIX}; name=${${sc:t}% VPN.app}
+    instances "$id" | while read -r pid gid; do
+      [[ $gid == $mine || -n $signaled[$pid] ]] && continue
+      /bin/kill $pid 2>/dev/null || continue
+      signaled[$pid]=1
+      ( /bin/sleep 5; /bin/kill -9 $pid 2>/dev/null ) &!   # если не закрылся по-хорошему
+      note "$name (pid $pid) открыт без защиты, закрыл"
+      alert_bg "$id" "$name закрыт: он был открыт без защиты" "Он запустился не с иконки «$name VPN» или перезапустил сам себя. Открой его с этой иконки."
+    done
+  done
+  if (( any )) && [[ -r $STATE && $(<$STATE) == 1 ]]; then
+    (( pf_bad )) && return 0
+    pf_bad=1; note "блокировка в файрволе не действует"
+    alert_bg pf "Блокировка VPN не действует" "Приложения с иконок VPN сейчас не защищены: если VPN упадёт, они пойдут в сеть напрямую. Закрой их. Починить: в Терминале sudo pfctl -f /etc/pf.conf, через минуту проверить vpnapp status."
+  else
+    pf_bad=0
+  fi
+}
+
+# Сторож. Его держит launchd (LaunchAgent). О каждом запуске приложения сообщает система,
+# раз в минуту обход идёт и без событий.
+cmd_watch() {
+  local line lpid
+  coproc /usr/bin/lsappinfo listen +launch +appCreation +appReady forever
+  lpid=$!
+  while /bin/kill -0 $lpid 2>/dev/null; do
+    watch_pass
+    read -r -t 60 -p line
+  done
+}
+
+via_tunnel() { [[ $(/sbin/route -n get default 2>/dev/null) == *interface:\ utun* ]] }
+
+# Ждёт, пока VPN выключат, и смотрит, проходит ли трафик обычной программы и программы в группе.
+cmd_test() {
+  cmd_status || return 1
+  via_tunnel || die "Сначала включи VPN."
+  local d=$(/usr/bin/mktemp -d) end=$((SECONDS + 300)) v off=0 n=0 c=0 u=0 on_bad=0 back=0 a b e
+  print "Выключи VPN в Happ. Жду до 5 минут." | /usr/bin/tee "$LOG"
+  while via_tunnel && (( SECONDS < end )); do /bin/sleep 0.3; done
+  via_tunnel || print "VPN выключен, проверяю. Секунд через 15 включи обратно." | /usr/bin/tee -a "$LOG"
+  end=$((SECONDS + 45))
+  while (( SECONDS < end && back < 3 )); do
+    via_tunnel && v=on || v=off
+    [[ $v == on ]] && (( ! off )) && break
+    /usr/bin/curl -s -m 2 -o /dev/null $URL && : > $d/a & 
+    "$LAUNCH" --exec /usr/bin/curl -s -m 2 -o /dev/null $URL && : > $d/b &
+    "$LAUNCH" --exec /usr/bin/nscurl -m 2 -o /dev/null $URL >/dev/null 2>&1 && : > $d/e &
+    wait
+    [[ -e $d/a ]] && a=да || a=нет; [[ -e $d/b ]] && b=да || b=нет; [[ -e $d/e ]] && e=да || e=нет
+    /bin/rm -f $d/*(N)
+    # Если VPN переключился посреди замера, непонятно, к чему его относить.
+    via_tunnel && [[ $v == off ]] && continue
+    via_tunnel || { [[ $v == on ]] && continue }
+    print "$(/bin/date +%T) VPN $v | обычная: $a | в группе (curl): $b | в группе (URLSession): $e" | /usr/bin/tee -a "$LOG"
+    if [[ $v == off ]]; then
+      (( off++ )); [[ $a == да ]] && (( n++ )); [[ $b == да ]] && (( c++ )); [[ $e == да ]] && (( u++ ))
+    else
+      (( off )) && (( back++ )); [[ $b == нет ]] && (( on_bad++ ))
+    fi
+    /bin/sleep 1
+  done
+  /bin/rmdir $d
+  {
+    print "Без VPN замеров: $off. Прошло: обычная $n, в группе curl $c, URLSession $u. С VPN группа не прошла: $on_bad."
+    if (( ! off || ! n )); then print "❔ Вывода нет: VPN не выключался или без него не было интернета."
+    elif (( c + u )); then print "❌ Есть утечка."
+    else print "✅ Без VPN программы из группы в сеть не вышли."; fi
+  } | /usr/bin/tee -a "$LOG"
+}
+
+case $1 in
+  add) cmd_add "$2" ;;
+  remove) cmd_remove "$2" ;;
+  list) cmd_list ;;
+  open) cmd_open "$2" ;;
+  status) cmd_status ;;
+  test) cmd_test ;;
+  watch) cmd_watch ;;
+  *) print "vpnapp add <приложение> | remove <приложение> | list | status | test" ;;
+esac

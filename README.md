@@ -16,16 +16,13 @@ Kill switch для отдельных приложений на macOS. Выбр�
 
 <table>
   <tr>
-    <td align="center" width="120"><img src="assets/claude.svg" width="48" height="48" alt="Claude"><br>Claude</td>
-    <td align="center" width="120"><img src="assets/openai.svg" width="48" height="48" alt="ChatGPT"><br>ChatGPT</td>
-    <td align="center" width="120"><b>Antigravity</b></td>
-    <td align="center" width="120"><img src="assets/googlegemini.svg" width="48" height="48" alt="Gemini"><br>Gemini</td>
-    <td align="center" width="120"><img src="assets/perplexity.svg" width="48" height="48" alt="Perplexity"><br>Perplexity</td>
+    <td align="center" width="140"><img src="assets/claude.png" width="72" height="72" alt="Claude"><br>Claude</td>
+    <td align="center" width="140"><img src="assets/chatgpt.png" width="72" height="72" alt="ChatGPT"><br>ChatGPT</td>
+    <td align="center" width="140"><img src="assets/antigravity.png" width="72" height="72" alt="Antigravity"><br>Antigravity</td>
   </tr>
 </table>
 
-Программа не подстраивается под конкретные приложения: защитить можно любое, которое видит система как отдельное приложение. Проверено на практике только с Claude.
-
+Программа не подстраивается под конкретные приложения: защитить можно любое, которое видит система как отдельное приложение.
 ## Что нужно
 
 - macOS. Проверено только на 27.2 с Apple Silicon.

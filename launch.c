@@ -90,9 +90,10 @@ static int test_path(const char *ifname, int family) {
     return usual == REFUSED ? UNSURE : BLOCKED;
 }
 
-// Есть ли через интерфейс маршрут по умолчанию, то есть выход в интернет. У сети виртуальных машин
-// и раздачи интернета с мака его нет: утечь через них нельзя, а проверка даёт там ложную тревогу.
-static int leads_out(const char *ifname, int family) {
+// Есть ли через интерфейс выход в интернет: маршрут по умолчанию через шлюз. У сети виртуальных машин
+// и раздачи интернета с мака (bridge100) маршрут по умолчанию бывает, но без шлюза: в интернет через
+// неё не выйти, а проверка даёт там ложную тревогу. Соединению точка-точка (ppp) шлюз не нужен.
+static int leads_out(const char *ifname, int family, unsigned ifflags) {
     static const char zero[sizeof(struct in6_addr)];
     unsigned idx = if_nametoindex(ifname);
     int mib[] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP, 0}, rc, found = 0;
@@ -108,6 +109,7 @@ static int leads_out(const char *ifname, int family) {
     for (char *p = buf; p < buf + len && !found; p += ((struct rt_msghdr *)p)->rtm_msglen) {
         struct rt_msghdr *r = (struct rt_msghdr *)p;
         if (r->rtm_index != idx || !(r->rtm_flags & RTF_UP) || (r->rtm_flags & RTF_HOST) || !(r->rtm_addrs & RTA_DST)) continue;
+        if (!(r->rtm_flags & RTF_GATEWAY) && !(ifflags & IFF_POINTOPOINT)) continue;
         void *dst = r + 1;  // адрес назначения идёт сразу за заголовком; у маршрута по умолчанию он нулевой
         found = family == AF_INET6 ? !memcmp(&((struct sockaddr_in6 *)dst)->sin6_addr, zero, sizeof(struct in6_addr))
                                    : !memcmp(&((struct sockaddr_in *)dst)->sin_addr, zero, sizeof(struct in_addr));
@@ -130,7 +132,7 @@ static int probe(void) {
         if (v6 && IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6 *)i->ifa_addr)->sin6_addr)) continue;
         if (!strncmp(done[v6], i->ifa_name, IFNAMSIZ)) continue;
         strlcpy(done[v6], i->ifa_name, IFNAMSIZ);
-        if (!leads_out(i->ifa_name, family)) continue;
+        if (!leads_out(i->ifa_name, family, i->ifa_flags)) continue;
         int r = test_path(i->ifa_name, family);
         count[r]++;
         if (r == OPEN) fprintf(stderr, "%s (%s): не блокируется\n", i->ifa_name, v6 ? "IPv6" : "IPv4");

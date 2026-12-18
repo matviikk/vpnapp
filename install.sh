@@ -87,6 +87,9 @@ reload() {  # домен, метка, plist
 
 # При обновлении новые правила встают на место старых разом: момента совсем без правил нет.
 pfctl -a "$ANCHOR" -f "$DIR/pf.rules" 2>/dev/null || { echo "Правила файрвола не загрузились:"; pfctl -a "$ANCHOR" -f "$DIR/pf.rules"; exit 1; }
+# Результат прежней версии стираем: иначе новый сторож прочитает его раньше первой проверки и зря поднимет тревогу.
+launchctl bootout "system/$LABEL" 2>/dev/null || true
+rm -f "$STATE"
 reload system "$LABEL" "$PLIST" || { echo "Демон файрвола не загрузился. Смотри: launchctl bootstrap system $PLIST"; exit 1; }
 reload "$GUI" "$AGENT" "$AGENT_PLIST" || echo "Сторож сейчас не запустился (нет входа в систему?). Он запустится при следующем входе."
 for _ in 1 2 3 4 5 6 7 8 9 10; do

@@ -12,15 +12,15 @@ Kill switch для отдельных приложений на macOS. Выбр�
 
 ## Для чего
 
-Отлично подходит для приложений нейросетей: Claude, ChatGPT, Antigravity, Gemini, Codex и других. Если им нужен VPN, vpnapp не даст их трафику уйти напрямую с твоим настоящим адресом, когда VPN отвалился. Остальной мак при этом работает как обычно.
+Отлично подходит для приложений нейросетей: Claude, ChatGPT, Codex, Gemini, Antigravity и других. Если им нужен VPN, vpnapp не даст их трафику уйти напрямую с твоим настоящим адресом, когда VPN отвалился. Остальной мак при этом работает как обычно.
 
 <table>
   <tr>
     <td align="center" width="140"><img src="assets/claude.png" width="72" height="72" alt="Claude"><br>Claude</td>
     <td align="center" width="140"><img src="assets/chatgpt.png" width="72" height="72" alt="ChatGPT"><br>ChatGPT</td>
-    <td align="center" width="140"><img src="assets/antigravity.png" width="72" height="72" alt="Antigravity"><br>Antigravity</td>
-    <td align="center" width="140"><img src="assets/gemini.png" width="72" height="72" alt="Gemini"><br>Gemini</td>
     <td align="center" width="140"><img src="assets/codex.png" width="72" height="72" alt="Codex"><br>Codex</td>
+    <td align="center" width="140"><img src="assets/gemini.png" width="72" height="72" alt="Gemini"><br>Gemini</td>
+    <td align="center" width="140"><img src="assets/antigravity.png" width="72" height="72" alt="Antigravity"><br>Antigravity</td>
   </tr>
 </table>
 

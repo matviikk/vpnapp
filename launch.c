@@ -8,12 +8,14 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <net/route.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -88,6 +90,32 @@ static int test_path(const char *ifname, int family) {
     return usual == REFUSED ? UNSURE : BLOCKED;
 }
 
+// Есть ли через интерфейс маршрут по умолчанию, то есть выход в интернет. У сети виртуальных машин
+// и раздачи интернета с мака его нет: утечь через них нельзя, а проверка даёт там ложную тревогу.
+static int leads_out(const char *ifname, int family) {
+    static const char zero[sizeof(struct in6_addr)];
+    unsigned idx = if_nametoindex(ifname);
+    int mib[] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP, 0}, rc, found = 0;
+    size_t len;
+    char *buf = NULL;
+    do {  // между двумя вызовами таблица может вырасти, тогда ENOMEM и ещё раз
+        if (sysctl(mib, 6, NULL, &len, NULL, 0) < 0) { perror("sysctl"); exit(70); }
+        len += len / 4 + 1024;
+        if (!(buf = reallocf(buf, len))) { perror("reallocf"); exit(70); }
+        rc = sysctl(mib, 6, buf, &len, NULL, 0);
+    } while (rc < 0 && errno == ENOMEM);
+    if (rc < 0) { perror("sysctl"); exit(70); }
+    for (char *p = buf; p < buf + len && !found; p += ((struct rt_msghdr *)p)->rtm_msglen) {
+        struct rt_msghdr *r = (struct rt_msghdr *)p;
+        if (r->rtm_index != idx || !(r->rtm_flags & RTF_UP) || (r->rtm_flags & RTF_HOST) || !(r->rtm_addrs & RTA_DST)) continue;
+        void *dst = r + 1;  // адрес назначения идёт сразу за заголовком; у маршрута по умолчанию он нулевой
+        found = family == AF_INET6 ? !memcmp(&((struct sockaddr_in6 *)dst)->sin6_addr, zero, sizeof(struct in6_addr))
+                                   : !memcmp(&((struct sockaddr_in *)dst)->sin_addr, zero, sizeof(struct in_addr));
+    }
+    free(buf);
+    return found;
+}
+
 static int probe(void) {
     struct ifaddrs *list;
     if (getifaddrs(&list) < 0) { perror("getifaddrs"); exit(70); }
@@ -102,6 +130,7 @@ static int probe(void) {
         if (v6 && IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6 *)i->ifa_addr)->sin6_addr)) continue;
         if (!strncmp(done[v6], i->ifa_name, IFNAMSIZ)) continue;
         strlcpy(done[v6], i->ifa_name, IFNAMSIZ);
+        if (!leads_out(i->ifa_name, family)) continue;
         int r = test_path(i->ifa_name, family);
         count[r]++;
         if (r == OPEN) fprintf(stderr, "%s (%s): не блокируется\n", i->ifa_name, v6 ? "IPv6" : "IPv4");

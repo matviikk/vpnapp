@@ -48,6 +48,7 @@ install -o root -g wheel -m 644 "$SRC/pf.rules" "$DIR/pf.rules"
 install -o root -g wheel -m 755 "$SRC/happonly-pf" "$DIR/happonly-pf"
 install -o root -g wheel -m 755 "$SRC/vpnapp" "$DIR/vpnapp"
 install -o root -g happonly -m 2755 "$TMP/launch" "$DIR/launch"
+mkdir -p /usr/local/bin   # на чистом маке этой папки нет
 ln -sfn "$DIR/vpnapp" /usr/local/bin/vpnapp
 
 cat > "$PLIST" <<P
